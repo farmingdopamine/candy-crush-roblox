@@ -81,37 +81,6 @@ local SPECIAL_ITEMS = { striped = true, wrapped = true, colorBomb = true }
 local BOARD_SPECIALS = { stripedRow = "beam", stripedColumn = "beam", wrapped = "pulse", colorBomb = "eclipse" }
 local NEIGHBORS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
 
-local DEFAULT_LEVELS = {
-	{
-		id = 1,
-		moves = 20,
-		colors = 5,
-		objectives = { { type = "score", target = 3000 } },
-		stars = { 3000, 8000, 15000 },
-	},
-	{
-		id = 2,
-		moves = 25,
-		colors = 5,
-		objectives = { { type = "collect", candy = 1, target = 25 }, { type = "collect", candy = 5, target = 25 } },
-	},
-	{
-		id = 3,
-		moves = 30,
-		colors = 5,
-		layout = { "........", "........", "........", "..1111..", "..1221..", "..1221..", "..1111..", "........" },
-		objectives = { { type = "dust" } },
-	},
-	{ id = 4, moves = 35, colors = 5, objectives = { { type = "deliver", target = 2 } } },
-	{
-		id = 5,
-		moves = 30,
-		colors = 5,
-		layout = { "........", "........", "........", "........", "........", "........", "ccCCCCcc", "cccccccc" },
-		objectives = { { type = "crate" } },
-	},
-}
-
 local function isStriped(special)
 	return special == "stripedRow" or special == "stripedColumn"
 end
@@ -213,11 +182,8 @@ function Simulation.new(options, singleLevelConfig)
 	end
 	options = options or {}
 	local config = options.config or {}
-	local source = options.levels or DEFAULT_LEVELS
+	local source = options.levels or LevelData
 	source = source.Levels or source.levels or source
-	if source == LevelData.Levels then
-		options.levels = LevelData
-	end
 	assert(#source > 0, "at least one level is required")
 
 	local self = setmetatable({}, Simulation)
@@ -307,13 +273,7 @@ end
 function Simulation:_hasMatches()
 	local grid = Board.Create(self._level.width, self._level.height)
 	for _, cell in ipairs(self._cells) do
-		if
-			cell.candy
-			and not cell.candy.ingredient
-			and not cell.candy.special
-			and not cell.void
-			and cell.frosting == 0
-		then
+		if cell.candy and not cell.candy.ingredient and cell.candy.color and not cell.void and cell.frosting == 0 then
 			Board.Set(grid, cell.x, cell.y, cell.candy.color)
 		end
 	end
@@ -455,6 +415,7 @@ end
 
 -- Permutes loose candies until the board is stable and has a move. Restores the board on failure.
 function Simulation:_shuffle(steps)
+	local savedRng = self._rng
 	local cells, original, colors = {}, {}, {}
 	for _, cell in ipairs(self._cells) do
 		if isMovable(cell) and not cell.candy.ingredient then
@@ -491,6 +452,7 @@ function Simulation:_shuffle(steps)
 		cell.candy = original[index]
 		cell.candy.color = colors[index] ~= 0 and colors[index] or nil
 	end
+	self._rng = savedRng
 	return false
 end
 
@@ -577,7 +539,7 @@ function Simulation:_hit(clear, cell, points, inert, splash)
 		return
 	end
 	local candy = cell.candy
-	if not candy then
+	if not candy or candy.ingredient then
 		return
 	end
 	clear.hit[cell] = true
@@ -602,9 +564,6 @@ function Simulation:_hit(clear, cell, points, inert, splash)
 		self:_advance("dust", 1)
 		table.insert(clear.step.jelly, { x = cell.x, y = cell.y, layers = cell.jelly })
 	end
-	if candy.ingredient then
-		return
-	end
 
 	self:_addScore(points * clear.cascade)
 	if candy.special and not inert then
@@ -612,13 +571,8 @@ function Simulation:_hit(clear, cell, points, inert, splash)
 			x = cell.x,
 			y = cell.y,
 			special = candy.special,
-			radius = candy.radius or 1,
+			radius = candy.radius or LevelData.Specials.pulse.radius,
 		})
-		if candy.special == "wrapped" and not candy.primed then
-			-- Wrapped candies survive their first blast, fall, then explode again.
-			candy.primed = true
-			return
-		end
 	end
 
 	cell.candy = nil
@@ -643,9 +597,10 @@ function Simulation:_hitColumn(clear, x)
 	end
 end
 
-function Simulation:_hitSquare(clear, x, y, radius)
+function Simulation:_hitDiamond(clear, x, y, radius)
 	for row = y - radius, y + radius do
-		for column = x - radius, x + radius do
+		local reach = radius - math.abs(row - y)
+		for column = x - reach, x + reach do
 			self:_hit(clear, self:_at(column, row), CANDY_POINTS)
 		end
 	end
@@ -669,7 +624,7 @@ function Simulation:_runActivations(clear)
 		elseif blast.special == "stripedColumn" then
 			self:_hitColumn(clear, blast.x)
 		elseif blast.special == "wrapped" then
-			self:_hitSquare(clear, blast.x, blast.y, blast.radius)
+			self:_hitDiamond(clear, blast.x, blast.y, blast.radius)
 		else
 			-- A color bomb caught in a blast picks one of the colors still on the board.
 			local present, seen = {}, {}
@@ -694,10 +649,15 @@ function Simulation:_fireCombo(clear, target, source)
 	local a, b = target.candy, source.candy
 	local x, y = target.x, target.y
 	local combo
+	-- Combo partners consumed inertly still need an activation cue for presentation.
+	local function consume(cell)
+		table.insert(clear.step.activated, { x = cell.x, y = cell.y, special = cell.candy.special })
+		self:_hit(clear, cell, CANDY_POINTS, true)
+	end
 	if a.special == "colorBomb" and b.special == "colorBomb" then
 		combo = "bombBomb"
-		self:_hit(clear, target, CANDY_POINTS, true)
-		self:_hit(clear, source, CANDY_POINTS, true)
+		consume(target)
+		consume(source)
 		for _, cell in ipairs(self._cells) do
 			self:_hit(clear, cell, CANDY_POINTS)
 		end
@@ -705,7 +665,7 @@ function Simulation:_fireCombo(clear, target, source)
 		local bombCell = a.special == "colorBomb" and target or source
 		local other = a.special == "colorBomb" and b or a
 		combo = other.special and (isStriped(other.special) and "bombStriped" or "bombWrapped") or "bombColor"
-		self:_hit(clear, bombCell, CANDY_POINTS, true)
+		consume(bombCell)
 		if other.special then
 			for _, cell in ipairs(self._cells) do
 				if isPlain(cell) and cell.candy.color == other.color then
@@ -721,8 +681,8 @@ function Simulation:_fireCombo(clear, target, source)
 		self:_hitColor(clear, other.color)
 	elseif a.special == "wrapped" and b.special == "wrapped" then
 		combo = "wrappedWrapped"
-		self:_hit(clear, source, CANDY_POINTS, true)
-		a.radius = 2
+		consume(source)
+		a.radius = 2 * LevelData.Specials.pulse.radius
 		self:_hit(clear, target, CANDY_POINTS)
 	else
 		local reach = 0
@@ -731,8 +691,8 @@ function Simulation:_fireCombo(clear, target, source)
 			reach = 1
 			combo = "stripedWrapped"
 		end
-		self:_hit(clear, target, CANDY_POINTS, true)
-		self:_hit(clear, source, CANDY_POINTS, true)
+		consume(target)
+		consume(source)
 		for offset = -reach, reach do
 			self:_hitRow(clear, y + offset)
 			self:_hitColumn(clear, x + offset)
@@ -821,7 +781,7 @@ function Simulation:_clearGroups(clear, groups, swapped)
 			special = "wrapped"
 			table.insert(candidates, group.corner)
 		elseif #group.longest == 4 then
-			-- A horizontal line of four yields vertical stripes, and vice versa.
+			-- Beams clear along the original match axis.
 			special = group.horizontal and "stripedRow" or "stripedColumn"
 		end
 		if special then
@@ -957,7 +917,14 @@ function Simulation:_settle(steps)
 	repeat
 		local sliding
 		repeat
-			sliding = slideOne(fallStraight())
+			local starved = fallStraight()
+			sliding = slideOne(starved)
+			if not sliding then
+				-- Isolated pockets have no diagonal inlet. Refill below the blocker.
+				for _, cell in ipairs(starved) do
+					cell.candy = spawn(cell.x)
+				end
+			end
 		until not sliding
 	until not collect()
 
@@ -996,27 +963,18 @@ end
 function Simulation:_resolve(steps, opening, swapped)
 	for cascade = 1, self._maxCascades do
 		local clear = self:_newClear(cascade)
-		local primed = {}
-		for _, cell in ipairs(self._cells) do
-			if cell.candy and cell.candy.primed then
-				table.insert(primed, cell)
-			end
-		end
 		local creations = {}
 		if opening then
 			opening(clear)
 			opening = nil
 		else
 			local groups = self:_findGroups()
-			if #groups == 0 and #primed == 0 then
+			if #groups == 0 then
 				return
 			end
 			creations = self:_clearGroups(clear, groups, swapped)
 		end
 		swapped = nil
-		for _, cell in ipairs(primed) do
-			self:_hit(clear, cell, CANDY_POINTS)
-		end
 		self:_runActivations(clear)
 		for _, creation in ipairs(creations) do
 			local cell = creation.cell
@@ -1027,13 +985,6 @@ function Simulation:_resolve(steps, opening, swapped)
 		clear.step.score, clear.step.objectives = self._score, self:_copyObjectives()
 		table.insert(steps, clear.step)
 		self:_settle(steps)
-	end
-	-- Cascade cap reached: disarm leftovers; _finish reshuffles away any standing matches.
-	for _, cell in ipairs(self._cells) do
-		if cell.candy then
-			cell.candy.primed = nil
-			cell.candy.radius = nil
-		end
 	end
 end
 
@@ -1328,6 +1279,9 @@ function Simulation:setPaused(paused)
 end
 
 function Simulation:togglePause()
+	if self._status ~= "playing" then
+		return {}
+	end
 	local paused = self:setPaused(not self._paused)
 	return { { type = if paused then "pause" else "resume" } }
 end

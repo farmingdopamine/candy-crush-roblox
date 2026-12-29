@@ -7,6 +7,36 @@ local Board = {}
 export type Cell = { x: number, y: number }
 export type Grid<T> = { { T? } }
 
+-- Terrain uses LevelData's playable and crate fields. Parcel starts belong
+-- to the layout only, so identify moving parcels from the current piece.
+export type Rules<T> = {
+	terrain: Grid<{ playable: boolean, crate: number }>?,
+	isParcel: ((T) -> boolean)?,
+}
+
+local function terrainAt<T>(rules: Rules<T>?, x: number, y: number)
+	local terrain = rules and rules.terrain
+	local row = terrain and terrain[y]
+	return row and row[x]
+end
+
+local function open<T>(rules: Rules<T>?, x: number, y: number): boolean
+	local cell = terrainAt(rules, x, y)
+	return cell == nil or (cell.playable and cell.crate == 0)
+end
+
+local function matchValue<T>(grid: Grid<T>, rules: Rules<T>?, x: number, y: number): T?
+	local value = grid[y][x]
+	if value == nil or not open(rules, x, y) then
+		return nil
+	end
+	local isParcel = rules and rules.isParcel
+	if isParcel and isParcel(value) then
+		return nil
+	end
+	return value
+end
+
 local function dimensions(grid: { { any } }): (number, number)
 	local width = rawget(grid, "_width") or 0
 	local height = rawget(grid, "_height") or 0
@@ -87,7 +117,7 @@ end
 -- Returns the union of all horizontal and vertical runs of length three or more.
 -- Coordinates occur once even when a cell belongs to both a horizontal and
 -- vertical run.
-function Board.FindMatches<T>(grid: Grid<T>): { Cell }
+function Board.FindMatches<T>(grid: Grid<T>, rules: Rules<T>?): { Cell }
 	local width, height = dimensions(grid)
 	local found = {}
 	local matches = {}
@@ -99,7 +129,7 @@ function Board.FindMatches<T>(grid: Grid<T>): { Cell }
 		for offset = 0, length - 1 do
 			local x = x0 + dx * offset
 			local y = y0 + dy * offset
-			local key = tostring(x) .. ":" .. tostring(y)
+			local key = (y - 1) * width + x
 			if not found[key] then
 				found[key] = true
 				table.insert(matches, { x = x, y = y })
@@ -110,10 +140,10 @@ function Board.FindMatches<T>(grid: Grid<T>): { Cell }
 	for y = 1, height do
 		local x = 1
 		while x <= width do
-			local value = grid[y][x]
+			local value = matchValue(grid, rules, x, y)
 			local endX = x + 1
 			if value ~= nil then
-				while endX <= width and grid[y][endX] == value do
+				while endX <= width and matchValue(grid, rules, endX, y) == value do
 					endX += 1
 				end
 			end
@@ -125,10 +155,10 @@ function Board.FindMatches<T>(grid: Grid<T>): { Cell }
 	for x = 1, width do
 		local y = 1
 		while y <= height do
-			local value = grid[y][x]
+			local value = matchValue(grid, rules, x, y)
 			local endY = y + 1
 			if value ~= nil then
-				while endY <= height and grid[endY][x] == value do
+				while endY <= height and matchValue(grid, rules, x, endY) == value do
 					endY += 1
 				end
 			end
@@ -140,10 +170,10 @@ function Board.FindMatches<T>(grid: Grid<T>): { Cell }
 	return matches
 end
 
-function Board.ClearMatches<T>(grid: Grid<T>, matches: { Cell }): number
+function Board.ClearMatches<T>(grid: Grid<T>, matches: { Cell }, rules: Rules<T>?): number
 	local cleared = 0
 	for _, cell in ipairs(matches) do
-		if Board.InBounds(grid, cell.x, cell.y) and grid[cell.y][cell.x] ~= nil then
+		if Board.InBounds(grid, cell.x, cell.y) and matchValue(grid, rules, cell.x, cell.y) ~= nil then
 			grid[cell.y][cell.x] = nil
 			cleared += 1
 		end
@@ -153,14 +183,25 @@ end
 
 -- Compacts every column downward, preserving the relative order of candies.
 -- Returns moved cell records { fromX, fromY, x, y, value }.
-function Board.ApplyGravity<T>(grid: Grid<T>): { any }
+function Board.ApplyGravity<T>(grid: Grid<T>, rules: Rules<T>?): { any }
 	local width, height = dimensions(grid)
 	local moved = {}
 	for x = 1, width do
 		local writeY = height
 		for readY = height, 1, -1 do
+			-- Holes are transparent. A crate starts a new segment above it.
+			local cell = terrainAt(rules, x, readY)
+			if cell and cell.crate > 0 then
+				writeY = readY - 1
+				continue
+			elseif cell and not cell.playable then
+				continue
+			end
 			local value = grid[readY][x]
 			if value ~= nil then
+				while writeY > readY and not open(rules, x, writeY) do
+					writeY -= 1
+				end
 				if readY ~= writeY then
 					grid[writeY][x] = value
 					grid[readY][x] = nil
@@ -182,13 +223,15 @@ end
 -- Fills empty cells from top to bottom. The callback receives (x, y) and must
 -- return a candy value; keeping randomness outside this module makes boards
 -- deterministic and easy to test.
-function Board.Refill<T>(grid: Grid<T>, createCandy: (x: number, y: number) -> T): { Cell }
+function Board.Refill<T>(grid: Grid<T>, createCandy: (x: number, y: number) -> T, rules: Rules<T>?): { Cell }
 	local width, height = dimensions(grid)
 	local created = {}
 	for y = 1, height do
 		for x = 1, width do
-			if grid[y][x] == nil then
-				grid[y][x] = createCandy(x, y)
+			if grid[y][x] == nil and open(rules, x, y) then
+				local candy = createCandy(x, y)
+				assert(candy ~= nil, "refill must return a piece")
+				grid[y][x] = candy
 				table.insert(created, { x = x, y = y })
 			end
 		end

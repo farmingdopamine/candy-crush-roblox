@@ -24,11 +24,23 @@ told apart without color.
 | Special | Made by | Effect |
 | --- | --- | --- |
 | Beam | 4 in a line | Clears the row or column the match ran along |
-| Pulse | 5 in an L, T or plus | Clears a diamond, radius 2 |
-| Eclipse | 5 in a line | Clears every piece of the kind it is swapped with |
+| Pulse | Intersecting runs in an L, T or plus | Clears a diamond, radius 2 |
+| Eclipse | 5 or more in a line | Clears every piece of the kind it is swapped with |
 
-Combo keys are the two special keys in alphabetical order joined by `+`, for
-example `beam+pulse`.
+A line of five or more takes precedence over an intersection, which takes
+precedence over a line of four. An Eclipse hit by a blast picks a remaining
+kind on the board. Combo keys use alphabetical order.
+
+| Combo | Effect |
+| --- | --- |
+| `beam+beam` | Clears one row and one column |
+| `beam+pulse` | Clears three adjacent rows and three adjacent columns |
+| `beam+eclipse` | Turns plain pieces of the Beam’s kind into Beams, then clears that kind |
+| `eclipse+eclipse` | Hits the whole board |
+| `eclipse+pulse` | Turns plain pieces of the Pulse’s kind into Pulses, then clears that kind |
+| `pulse+pulse` | Clears a diamond of radius 4 |
+
+Diamond radius counts horizontal plus vertical steps from the center.
 
 ## Layout symbols (`Legend`)
 
@@ -71,7 +83,7 @@ All objectives must be met before moves run out.
 | `whisk` | Cosmic Whisk | Shuffles loose pieces | 9 | 2 |
 | `extra_batch` | Extra Batch | Adds 5 moves | 12 | 1 |
 
-Parcels cannot be removed by Star Tongs.
+Star Tongs cannot remove parcels. Cosmic Whisk leaves parcels in place.
 
 ## Levels
 
@@ -84,8 +96,14 @@ Twenty levels in four chapters of five.
 | Cargo Kitchen | 11–15 | Crates, parcels |
 | Midnight Oven | 16–20 | Sixth piece, mixed objectives |
 
-Move counts, collect targets and star scores are untested first-pass estimates.
-Tune them once `Simulation.luau` can play the levels.
+Loading the module checks chapter sizes, candy IDs, shapes and RGB values,
+special pair coverage, booster targets and unlocks, moves, star thresholds,
+collection targets and 8×8 layout symbols. A parcel cannot start at the
+lowest playable cell in its column, even if holes follow it.
+
+Run `lune run tests/campaign.luau` to check the opening moves of every level.
+This does not establish that each level can be won within its move budget.
+Move counts, collection targets and star thresholds still need playtesting.
 
 ## API
 

@@ -9,9 +9,11 @@
 		onPause = function() end,
 
 		-- Optional
+		canUseBooster = function(key): boolean end,
+		getState = function() end, -- cached simulation snapshot
 		isEnabled = function(): boolean end, -- false while animating or paused
 		isCell = function(column, row): boolean end, -- false for holes
-		boosters = { "tongs" }, -- shortcut order; default Simulation.Boosters
+		boosters = { "tongs" }, -- shortcut order; default LevelData.Boosters
 		onBoosterArmed = function(boosterKey?) end, -- waiting for a cell; nil when done
 	})
 	input:start()
@@ -26,7 +28,7 @@
 	  Mouse/touch: drag a piece toward a neighbour, or tap one then its neighbour.
 	  Gamepad: stick/d-pad moves, A picks up (then a direction swaps), B cancels,
 	           L1/R1/L2/R2 are boosters 1-4, Y pauses (Roblox reserves Start).
-	  Keyboard: arrows/WASD, Space/Enter, Q/Backspace, 1-6, P.
+	  Keyboard: arrows/WASD, Space/Enter, Q/Backspace, 1-4, P.
 ]]
 local ContextActionService = game:GetService("ContextActionService")
 local GuiService = game:GetService("GuiService")
@@ -35,9 +37,9 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
-local Simulation = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Simulation"))
+local LevelData = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("LevelData"))
 
-local ACTION_NAME = "CandyCrushInput"
+local ACTION_NAME = "StarbakeInput"
 local ACTION_PRIORITY = Enum.ContextActionPriority.High.Value
 
 local REPEAT_DELAY = 0.32
@@ -50,8 +52,6 @@ local DRAG_FRACTION = 0.03
 local DRAG_MIN_PIXELS = 12
 local DRAG_MAX_PIXELS = 40
 
--- Pieces stand above their tiles, so aim at their middle rather than the board.
-local PICK_HEIGHT = 1.5
 local CURSOR_COLOR = Color3.fromRGB(255, 255, 255)
 
 -- Screen-space directions: y = 1 is down.
@@ -82,19 +82,20 @@ local BUTTONS = {
 }
 
 -- What the player must pick first; boosters not listed are used at once.
-local BOOSTER_TARGETS = {
-	tongs = "cell",
-	color_bomb = "cell",
-	slingshot = "pair",
-}
+local BOOSTER_TARGETS = {}
+local DEFAULT_BOOSTERS = {}
+for _, booster in ipairs(LevelData.Boosters) do
+	table.insert(DEFAULT_BOOSTERS, booster.key)
+	if booster.target == "cell" or booster.target == "pair" then
+		BOOSTER_TARGETS[booster.key] = booster.target
+	end
+end
 
 local BOOSTER_SLOTS = {
 	[Enum.KeyCode.One] = 1,
 	[Enum.KeyCode.Two] = 2,
 	[Enum.KeyCode.Three] = 3,
 	[Enum.KeyCode.Four] = 4,
-	[Enum.KeyCode.Five] = 5,
-	[Enum.KeyCode.Six] = 6,
 	[Enum.KeyCode.ButtonL1] = 1,
 	[Enum.KeyCode.ButtonR1] = 2,
 	[Enum.KeyCode.ButtonL2] = 3,
@@ -151,25 +152,11 @@ end
 
 -- Position is as in InputObject.Position, which is what ScreenPointToRay takes.
 function Input:_pick(position: Vector2): Cell?
-	local camera = Workspace.CurrentCamera
-	if camera == nil then
-		return nil
+	local column, row = self.view:ScreenToCell(position)
+	if column and row and self:_isCell(column, row) then
+		return makeCell(column, row)
 	end
-	local ray = camera:ScreenPointToRay(position.X, position.Y)
-	-- The board is horizontal. A ray parallel to its plane cannot identify a
-	-- cell, and dividing by a tiny Y component would produce unstable coords.
-	if math.abs(ray.Direction.Y) < 1e-5 then
-		return nil
-	end
-	local corner = self.view:GetCellPosition(1, 1)
-	local distance = (corner.Y + PICK_HEIGHT - ray.Origin.Y) / ray.Direction.Y
-	if distance <= 0 or distance == math.huge or distance == -math.huge then
-		return nil
-	end
-	local point = ray.Origin + ray.Direction * distance
-	local column = math.floor((point.X - corner.X) / self.view.CellSize + 0.5) + 1
-	local row = math.floor((point.Z - corner.Z) / self.view.CellSize + 0.5) + 1
-	return if self:_isCell(column, row) then makeCell(column, row) else nil
+	return nil
 end
 
 function Input:_select(cell: Cell?)
@@ -215,6 +202,10 @@ end
 
 function Input:_useOnCell(cell: Cell)
 	local booster = self.armed
+	local state = self.callbacks.getState and self.callbacks.getState()
+	if state and booster == "tongs" and state.board[cell.y][cell.x].parcel then
+		return
+	end
 	self:_disarm()
 	self:_emit("onBooster", booster, cell)
 end
@@ -222,6 +213,10 @@ end
 function Input:_swap(first: Cell, second: Cell)
 	local booster = self.armed
 	if booster then
+		local state = self.callbacks.getState and self.callbacks.getState()
+		if state and (state.board[first.y][first.x].blocker or state.board[second.y][second.x].blocker) then
+			return
+		end
 		self:_disarm()
 		local target = makeCell(first.column, first.row) :: any
 		target.x2, target.y2 = second.x, second.y
@@ -274,6 +269,7 @@ function Input:_pointerBegan(inputObject)
 	if self.pointer or not self:_isEnabled() then
 		return
 	end
+	self.held = nil
 	self:_hideCursor()
 	local position = Vector2.new(inputObject.Position.X, inputObject.Position.Y)
 	local cell = self:_pick(position)
@@ -460,8 +456,13 @@ function Input:_onAction(inputState, inputObject)
 		return Enum.ContextActionResult.Pass
 	end
 
+	if UserInputService:GetFocusedTextBox() or GuiService.MenuIsOpen then
+		self.held = nil
+		return Enum.ContextActionResult.Pass
+	end
 	if BUTTONS[key] == "pause" then
 		if inputState == Enum.UserInputState.Begin then
+			self:reset()
 			self:_emit("onPause")
 		end
 		return Enum.ContextActionResult.Sink
@@ -469,6 +470,20 @@ function Input:_onAction(inputState, inputObject)
 	-- A menu owns navigation while one of its buttons is selected.
 	if GuiService.SelectedObject then
 		self.held = nil
+		return Enum.ContextActionResult.Pass
+	end
+	if not self:_isEnabled() then
+		self.held = nil
+		local slot = BOOSTER_SLOTS[key]
+		if slot and inputState == Enum.UserInputState.Begin then
+			local booster = (self.callbacks.boosters or DEFAULT_BOOSTERS)[slot]
+			if booster == "extra_batch" then
+				self:useBooster(booster)
+			end
+		end
+		return Enum.ContextActionResult.Pass
+	end
+	if self.pointer then
 		return Enum.ContextActionResult.Pass
 	end
 	if key == Enum.KeyCode.Thumbstick1 then
@@ -485,10 +500,8 @@ function Input:_onAction(inputState, inputObject)
 		self:_confirm()
 	elseif BUTTONS[key] == "cancel" then
 		self:_cancel()
-	elseif not self:_isEnabled() then
-		return Enum.ContextActionResult.Pass
 	elseif BOOSTER_SLOTS[key] then
-		local booster = (self.callbacks.boosters or Simulation.Boosters)[BOOSTER_SLOTS[key]]
+		local booster = (self.callbacks.boosters or DEFAULT_BOOSTERS)[BOOSTER_SLOTS[key]]
 		if booster then
 			self:useBooster(booster)
 		end
@@ -517,6 +530,16 @@ end
 -- Uses a booster now, or arms it if it needs a cell or pair. Using the armed
 -- booster again puts it away.
 function Input:useBooster(key: string)
+	-- Extra Batch can rescue an out-of-moves board through the HUD.
+	local state = self.callbacks.getState and self.callbacks.getState()
+	local rescue = state and key == "extra_batch" and state.status == "lost" and state.reason == "outOfMoves"
+	if not rescue and not self:_isEnabled() then
+		return
+	end
+	if self.callbacks.canUseBooster and not self.callbacks.canUseBooster(key) then
+		return
+	end
+	self.held = nil
 	local wasArmed = self.armed == key
 	self.pointer = nil
 	self:_select(nil)
@@ -526,6 +549,11 @@ function Input:useBooster(key: string)
 	end
 	if BOOSTER_TARGETS[key] then
 		self.armed = key
+		-- Return gamepad navigation to the board after a HUD button activation.
+		if GuiService.SelectedObject then
+			GuiService.SelectedObject = nil
+			self:_showCursor()
+		end
 		self:_emit("onBoosterArmed", key)
 		return
 	end
@@ -570,7 +598,13 @@ function Input:start()
 		end
 	end)
 	connect(UserInputService.InputEnded, function(inputObject)
-		if self.pointer == nil or inputObject ~= self.pointer.input then
+		local pointer = self.pointer
+		if not pointer then
+			return
+		end
+		local mouse = inputObject.UserInputType == Enum.UserInputType.MouseButton1
+			and pointer.input.UserInputType == Enum.UserInputType.MouseButton1
+		if not mouse and inputObject ~= pointer.input then
 			return
 		end
 		if inputObject.UserInputState == Enum.UserInputState.Cancel then
@@ -580,14 +614,19 @@ function Input:start()
 		end
 	end)
 	connect(UserInputService.WindowFocusReleased, function()
-		self:_cancelPointer()
-		self.held = nil
+		self:reset()
 	end)
 	connect(UserInputService.GamepadDisconnected, function()
 		self.held = nil
 		self.stickDirection = nil
 	end)
 	connect(RunService.Heartbeat, function()
+		if self.pointer or self.held or self.selected or self.armed then
+			if GuiService.MenuIsOpen or UserInputService:GetFocusedTextBox() or not self:_isEnabled() then
+				self:reset()
+				return
+			end
+		end
 		self:_repeatHeld()
 	end)
 
@@ -606,6 +645,7 @@ end
 function Input:reset()
 	self.pointer = nil
 	self.held = nil
+	self.stickDirection = nil
 	self:_select(nil)
 	self:_disarm()
 	self:_hideCursor()

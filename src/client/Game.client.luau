@@ -1,5 +1,6 @@
 -- Client composition root. Simulation owns gameplay; client modules present it.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
@@ -19,146 +20,116 @@ local simulation = Simulation.new({
 	level = 1,
 })
 local worldView = WorldView.new(workspace, Config.Board)
-local entityView = EntityView.new(worldView, LevelData.CandyTypes)
+local entityView = EntityView.new(worldView, LevelData.CandyTypes, { Manual = true })
 local audio = Audio.new(Config)
+local state = simulation:getState()
 local hudView
 local input
 local cleanedUp = false
-local lastStatus = "playing"
 
 local function getState()
-	return simulation:getState()
-end
-
-local function sync(result)
-	local state = getState()
-	entityView:update(state, nil, result and result.steps)
-	hudView:update(state)
-	if state.paused then
-		audio:setPaused(true)
-	elseif lastStatus == "playing" and state.status == "playing" then
-		audio:setPaused(false)
-	end
-	if state.status ~= lastStatus then
-		if state.status == "won" then
-			audio:play("levelComplete")
-		elseif state.status == "lost" then
-			audio:play("levelFailed")
-		end
-		lastStatus = state.status
-	end
-end
-
-local function playResult(result)
-	if type(result) ~= "table" then
-		return
-	end
-	for _, step in ipairs(result.steps or {}) do
-		audio:play(step)
-	end
+	return state
 end
 
 local function runAction(method, ...)
-	local result = method(simulation, ...)
-	playResult(result)
-	sync(result)
-	return result
-end
-
-local function resetPresentation()
-	if input then
+	local events = method(simulation, ...)
+	local previous = state
+	state = simulation:getState()
+	local replaced = state.levelIndex ~= previous.levelIndex or state.attempt ~= previous.attempt
+	if replaced or state.paused or state.status ~= "playing" then
 		input:reset()
 	end
-	entityView:Reset()
-	lastStatus = "playing"
-	sync()
-	audio:playMusic()
+	if replaced then
+		entityView:Reset()
+		worldView:Reset()
+		audio:playMusic()
+	end
+
+	-- Pause preserves the current replay, including any pending final frame.
+	if replaced or (events and events.steps and state.paused == previous.paused) then
+		entityView:update(state, worldView, events and events.steps)
+	end
+	hudView:update(state)
+	audio:setPaused(state.paused)
+	-- Simulation returns an ordered event array with separate animation metadata.
+	for _, event in ipairs(events or {}) do
+		audio:play(event)
+	end
 end
 
-local function targetCoordinates(target)
-	if type(target) ~= "table" then
-		return nil
+local function setPaused(paused)
+	if state.status == "playing" and state.paused ~= paused then
+		runAction(simulation.togglePause)
+	else
+		hudView:update(state)
 	end
-	local coordinates = {
-		x = target.x or target.column,
-		y = target.y or target.row,
-	}
-	if target.x2 or target.y2 then
-		coordinates.x2 = target.x2
-		coordinates.y2 = target.y2
-	end
-	return coordinates
 end
 
 hudView = HudView.new(nil, {
 	onBooster = function(boosterKey)
-		if input then
-			input:useBooster(boosterKey)
-		end
+		input:useBooster(boosterKey)
 	end,
-	onPause = function(paused)
-		simulation:setPaused(paused)
-		audio:setPaused(paused)
-		audio:play(paused and "pause" or "resume")
-		sync()
+	onPause = function()
+		setPaused(true)
 	end,
-	onResume = function(paused)
-		simulation:setPaused(paused)
-		audio:setPaused(paused)
-		audio:play("resume")
-		sync()
+	onResume = function()
+		setPaused(false)
 	end,
 	onRestart = function()
-		simulation:restart()
-		resetPresentation()
+		runAction(simulation.restart)
 	end,
 	onNextLevel = function()
-		local result = simulation:nextLevel()
-		if result then
-			resetPresentation()
-		end
+		runAction(simulation.nextLevel)
 	end,
 })
 
 input = Input.new(worldView, {
+	getState = getState,
+	canUseBooster = function(key)
+		if state.paused or entityView:IsAnimating() or (state.boosters[key] or 0) <= 0 then
+			return false
+		end
+		for _, booster in ipairs(LevelData.getUnlockedBoosters(state.levelIndex)) do
+			if booster.key == key then
+				return true
+			end
+		end
+		return false
+	end,
 	isEnabled = function()
-		local state = getState()
 		return state.status == "playing" and not state.paused and not entityView:IsAnimating()
 	end,
 	isCell = function(column, row)
-		local cell = simulation:getCell(column, row)
+		local cells = state.board[row]
+		local cell = cells and cells[column]
 		return cell ~= nil and not cell.void
 	end,
 	onSwap = function(first, second)
-		local result = runAction(simulation.swap, first, second)
-		if result.accepted then
-			audio:play("swap")
-		elseif result.reason == "illegal" or result.reason == "noMatch" then
-			audio:play("invalidSwap")
-		end
+		runAction(simulation.swap, first, second)
 	end,
 	onBooster = function(boosterKey, target)
-		local result = runAction(simulation.useBooster, boosterKey, targetCoordinates(target))
-		if result.accepted then
-			audio:play(boosterKey)
-		end
+		runAction(simulation.useBooster, boosterKey, target)
 	end,
 	onPause = function()
-		local paused = simulation:togglePause()
-		audio:setPaused(paused)
-		audio:play(paused and "pause" or "resume")
-		sync()
+		setPaused(not state.paused)
 	end,
 })
 
+entityView:update(state, worldView)
+hudView:update(state)
+local renderConnection = RunService.RenderStepped:Connect(function(dt)
+	if not state.paused then
+		entityView:Step(dt)
+	end
+end)
 input:start()
-sync()
 
 local function cleanup()
 	if cleanedUp then
 		return
 	end
 	cleanedUp = true
+	renderConnection:Disconnect()
 	input:destroy()
 	entityView:Destroy()
 	hudView:destroy()

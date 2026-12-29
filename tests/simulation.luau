@@ -1,9 +1,9 @@
 local Simulation = require("../src/shared/Simulation")
 
--- A stable 8x8 pattern: no matches anywhere, and only the edits below create any.
+-- A stable 8x8 pattern: no matches anywhere, with a legal swap at (2, 1) and (2, 2) so setup preserves the pattern.
 local QUIET = {
-	"ROYGBPRO",
-	"YGBPROYG",
+	"RORGBPRO",
+	"YRBPROYG",
 	"BPROYGBP",
 	"ROYGBPRO",
 	"YGBPROYG",
@@ -235,6 +235,115 @@ function tests.scoreObjectiveUpdatesStarsAndProgress()
 	equal(game:getProgress().unlocked, 2, "next level unlocked")
 	assert(game:getProgress().stars[1] >= 1, "earned stars recorded")
 	assert(game:getProgress().best[1] >= 60, "best score recorded")
+end
+
+function tests.pauseBlocksActionsWithoutReplacingReplay()
+	local game = make({}, { level = 9 })
+	local before = signature(game)
+	local pause = game:togglePause()
+	equal(pause[1].type, "pause", "pause cue")
+	equal(pause.steps, nil, "pause preserves replay")
+	equal(game:swap(2, 1, 2, 2).reason, "paused", "paused swap")
+	equal(game:useBooster("whisk").reason, "paused", "paused booster")
+	equal(signature(game), before, "pause preserves board")
+	equal(game:togglePause()[1].type, "resume", "resume cue")
+	assert(game:swap({ x = 2, y = 1 }, { x = 2, y = 2 }).accepted, "swap accepted after resume")
+	game:togglePause()
+	game:restart()
+	assert(not game:getState().paused, "restart clears pause")
+end
+
+function tests.specialCreationUsesMatchedShape()
+	for _, case in ipairs({
+		{ cue = "createBeam", cells = { { 4, 1 } } },
+		{ cue = "createEclipse", cells = { { 4, 1 }, { 5, 1 } } },
+		{ cue = "createPulse", cells = { { 1, 2 }, { 1, 3 } } },
+	}) do
+		local game = make()
+		for _, point in ipairs(case.cells) do
+			game:setCandy(point[1], point[2], 1)
+		end
+		local result = game:swap(2, 1, 2, 2)
+		firstStep(result, case.cue)
+		local created = result.steps[2].created[1]
+		if case.cue == "createBeam" then
+			equal(created.candy.special, "stripedRow", "horizontal beam")
+		end
+		assertStable(game, case.cue)
+	end
+end
+
+function tests.pulseClearsDiamondOnce()
+	for _, radius in ipairs({ 2, 4 }) do
+		local game = make({}, { level = 3 })
+		game:setCandy(4, 4, 2, "pulse")
+		local result
+		if radius == 4 then
+			game:setCandy(3, 4, 1, "pulse")
+			result = game:swap(3, 4, 4, 4)
+		else
+			result = game:useBooster("tongs", { x = 4, y = 4 })
+		end
+		local clear = result.steps[radius == 4 and 2 or 1]
+		equal(#clear.removed, radius == 4 and 39 or 13, "diamond size")
+		for _, item in ipairs(clear.removed) do
+			assert(math.abs(item.x - 4) + math.abs(item.y - 4) <= radius, "outside diamond")
+		end
+		equal(countEvents(result, "pulse"), radius == 4 and 2 or 1, "one cue per pulse")
+		assertStable(game, "pulse")
+	end
+end
+
+function tests.eclipseClearsOnlyPartnerKind()
+	local game = make()
+	game:setCandy(1, 1, nil, "eclipse")
+	local result = game:swap(1, 1, 2, 1)
+	firstStep(result, "eclipse")
+	for _, item in ipairs(result.steps[2].removed) do
+		assert(item.candy.special == "colorBomb" or item.candy.color == 2, "unrelated kind cleared")
+	end
+	assertStable(game, "eclipse")
+end
+
+function tests.parcelDeliveryAndIsolatedRefill()
+	local game = make({
+		layout = { "........", "........", "........", "........", "........", "...P....", "........", "...#...." },
+		objectives = { { type = "deliver", target = 1 }, { type = "score", target = 1e9 } },
+	}, { level = 6 })
+	equal(game:useBooster("tongs", { x = 4, y = 6 }).reason, "invalidCell", "parcel protected")
+	local result = game:useBooster("slingshot", { x = 4, y = 6, x2 = 4, y2 = 7 })
+	firstStep(result, "deliver")
+	equal(game:getState().objectives[1].progress, 1, "delivered above hole")
+	equal(result.status, "playing", "remaining objective")
+	local pocket = make(
+		{ layout = { "........", "........", "..#c#...", "........", "........", "........", "........", "........" } },
+		{ level = 3 }
+	)
+	assert(pocket:useBooster("tongs", { x = 4, y = 4 }).accepted, "pocket target accepted")
+	assert(pocket:getCell(4, 4).candy, "isolated pocket refilled")
+	assertStable(pocket, "refilled pocket")
+end
+
+function tests.lastMoveUnlocksNextAndPersistsProgress()
+	local level = { moves = 1, candies = QUIET, objectives = { { type = "score", target = 60 } } }
+	local levels = { level, level }
+	local game = Simulation.new({ levels = levels })
+	local ok, reason = game:startLevel(2)
+	assert(not ok and reason == "locked", "level initially locked")
+	for index = 1, 2 do
+		local result = game:swap(2, 1, 2, 2)
+		equal(result.status, "won", "last move victory")
+		firstStep(result, "levelComplete")
+		if index == 1 then
+			assert(game:nextLevel(), "next level starts")
+			equal(game:getState().levelIndex, 2, "advanced")
+		end
+	end
+	local advanced, last = game:nextLevel()
+	assert(not advanced and last == "lastLevel", "campaign stops at final level")
+	local restored = Simulation.new({ levels = levels, progress = game:getProgress() })
+	assert(restored:startLevel(2), "restored unlock")
+	equal(restored:getProgress().totalStars, game:getProgress().totalStars, "stars restored")
 end
 
 local testCount = 0

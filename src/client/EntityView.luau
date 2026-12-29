@@ -79,6 +79,7 @@ type Piece = {
 	land: number,
 	grow: number,
 	pop: number?,
+	pulseRadius: number?,
 	nudge: number,
 	nudgeX: number,
 	nudgeY: number,
@@ -716,7 +717,7 @@ function EntityView:_popPiece(piece: Piece)
 	elseif piece.special == "beamColumn" then
 		self:_streak(piece.x, piece.y, false, self.colors[piece.kind])
 	elseif piece.special == "pulse" then
-		self:_ring(piece.x, piece.y, 5, self.colors[piece.kind])
+		self:_ring(piece.x, piece.y, 2 * (piece.pulseRadius or 2) + 1, self.colors[piece.kind])
 	elseif piece.kind == "eclipse" then
 		self:_ring(piece.x, piece.y, math.max(self.width, self.height), self.colors.eclipse)
 	end
@@ -1134,6 +1135,13 @@ function EntityView:_applyStep(step: any)
 		for _, item in step.removed or {} do
 			put(item)
 		end
+		-- A double Pulse has a larger blast than a single Pulse.
+		for _, blast in step.activated or {} do
+			local piece = self.grid[self:_index(blast.x, blast.y)]
+			if piece and blast.special == "wrapped" then
+				piece.pulseRadius = blast.radius
+			end
+		end
 		for _, item in step.blockers or {} do
 			local cell = edit(item)
 			if item.type == "lock" then
@@ -1153,12 +1161,10 @@ function EntityView:_applyStep(step: any)
 				put(move.from)
 			end
 		end
+		local delivered = {}
 		for _, item in step.collected or {} do
 			put(item)
 			self:_ring(item.x, item.y, 2, self.colors.parcel)
-		end
-		local delivered = {}
-		for _, item in step.collected or {} do
 			delivered[item.id] = true
 		end
 		for _, list in { step.moves or {}, step.spawns or {} } do
@@ -1214,10 +1220,19 @@ function EntityView:update(state: any, _worldView: any?, steps: { any }?)
 	end
 	if self.rendered and steps then
 		for _, step in steps do
-			table.insert(self.queue, step)
+			-- Eclipse combos transform pieces before hitting them in the same
+			-- clear. Show the new overlays first, then remove the pieces once.
+			if step.type == "clear" and step.transformed and #step.transformed > 0 then
+				table.insert(self.queue, { type = "transform", transformed = step.transformed })
+				local clear = table.clone(step)
+				clear.transformed = nil
+				table.insert(self.queue, clear)
+			else
+				table.insert(self.queue, step)
+			end
 		end
 	end
-	if #self.queue > 0 then
+	if #self.queue > 0 or self.finalFrame then
 		-- The real state is always shown last, whatever the steps contained.
 		self.finalFrame = frame
 	else
@@ -1303,6 +1318,7 @@ function EntityView:Reset()
 	self.particles = {}
 	self.flashes = {}
 	self.queue = {}
+	self.frame = {}
 	self.finalFrame = nil
 	self.replaying = false
 	self.rendered = false
@@ -1313,16 +1329,13 @@ function EntityView:Destroy()
 		return
 	end
 	self.destroyed = true
+	self:Reset()
 	if self.connection then
 		self.connection:Disconnect()
 		self.connection = nil
 	end
 	self.folder:Destroy()
-	self.grid = {}
 	self.cells = {}
-	self.popping = {}
-	self.particles = {}
-	self.flashes = {}
 	self.rigPool = {}
 	self.particlePool = {}
 	self.flashPool = {}

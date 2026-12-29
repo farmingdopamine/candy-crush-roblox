@@ -1,4 +1,4 @@
--- Candy Crush style HUD. Presentation only; gameplay actions are supplied as callbacks.
+-- Starbake HUD. Presentation only; gameplay actions are supplied as callbacks.
 local HudView = {}
 HudView.__index = HudView
 
@@ -18,21 +18,9 @@ local COLORS = {
 	white = Color3.fromRGB(255, 255, 255),
 }
 
-local BOOSTER_INFO = {
-	tongs = { icon = "✦", shortName = "Tongs", unlockLevel = 3, description = "Pluck a piece or weaken a crate" },
-	slingshot = { icon = "➶", shortName = "Shot", unlockLevel = 6, description = "Make a free neighbour swap" },
-	whisk = { icon = "⟳", shortName = "Whisk", unlockLevel = 9, description = "Shuffle loose pieces" },
-	extra_batch = { icon = "+5", shortName = "Moves", unlockLevel = 12, description = "Add five moves" },
-}
-
-local CANDY_NAMES = {
-	[1] = "Moon Mint",
-	[2] = "Comet Toffee",
-	[3] = "Nova Berry",
-	[4] = "Ring Nougat",
-	[5] = "Planet Plum",
-	[6] = "Meteor Cocoa",
-}
+local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+local LevelData = require(Shared:WaitForChild("LevelData"))
+local ICONS = { tongs = "✦", slingshot = "➶", whisk = "⟳", extra_batch = "+5" }
 
 local function corner(parent, radius)
 	local item = Instance.new("UICorner")
@@ -85,71 +73,36 @@ local function button(parent, name, text, fill, textColor)
 	return item
 end
 
-local function formatNumber(value)
-	local number = tonumber(value) or 0
-	if number >= 1000000 then
-		return string.format("%.1fM", number / 1000000)
-	elseif number >= 10000 then
-		return string.format("%.1fK", number / 1000)
+local function objectiveText(goal)
+	local title = goal.type
+	if goal.type == "collect" then
+		title = LevelData.CandyTypes[goal.candy].name
+	elseif goal.type == "score" then
+		title = "Score"
+	elseif goal.type == "dust" then
+		title = "Dust"
+	elseif goal.type == "deliver" then
+		title = "Parcels"
+	elseif goal.type == "crate" then
+		title = "Crates"
 	end
-	return tostring(math.floor(number))
+	return string.format("%s  %d/%d", title, goal.progress, goal.target)
 end
 
-local function objectiveRows(state)
-	local objectives = state.objectives or state.goals or state.objective
-	if type(objectives) ~= "table" then
-		return {}
-	end
-	if objectives.kind or objectives.type or objectives.name then
-		return { objectives }
-	end
-	return objectives
-end
-
-local function objectiveText(objective)
-	if type(objective) == "string" then
-		return objective
-	end
-	local title = objective.label
-		or objective.title
-		or objective.name
-		or objective.kind
-		or objective.type
-		or "Collect candies"
-	if not objective.label and not objective.title and not objective.name then
-		local kind = objective.kind or objective.type
-		local names = { score = "Score", dust = "Clear dust", deliver = "Deliver parcels", collect = "Collect" }
-		title = names[kind] or title
-		if kind == "collect" and objective.candy then
-			title ..= " " .. (CANDY_NAMES[objective.candy] or ("candy " .. tostring(objective.candy)))
-		end
-	end
-	local current = tonumber(objective.current or objective.progress or objective.collected) or 0
-	local target = tonumber(objective.target or objective.required or objective.total)
-	if target then
-		return string.format("%s  %d / %d", tostring(title), current, target)
-	end
-	return tostring(title)
-end
-
-local function objectiveProgress(objective)
-	if type(objective) ~= "table" then
-		return 0
-	end
-	local current = tonumber(objective.current or objective.progress or objective.collected) or 0
-	local target = tonumber(objective.target or objective.required or objective.total) or 0
-	if target <= 0 then
-		return 0
-	end
-	return math.clamp(current / target, 0, 1)
+local function fitText(item, maximum)
+	item.TextScaled = true
+	item.TextWrapped = false
+	local limit = Instance.new("UITextSizeConstraint")
+	limit.MaxTextSize = maximum
+	limit.Parent = item
 end
 
 function HudView.new(parent, callbacks)
 	local self = setmetatable({}, HudView)
 	self.callbacks = callbacks or {}
-	self.state = {}
+
 	self.gui = Instance.new("ScreenGui")
-	self.gui.Name = "CandyCrushHUD"
+	self.gui.Name = "StarbakeHUD"
 	self.gui.ResetOnSpawn = false
 	self.gui.IgnoreGuiInset = false
 	self.gui.DisplayOrder = 20
@@ -206,6 +159,7 @@ function HudView.new(parent, callbacks)
 	self.scoreValue = label(stats, "ScoreValue", "0", 23, COLORS.cream)
 	self.scoreValue.Position = UDim2.new(0, 0, 0, 24)
 	self.scoreValue.Size = UDim2.new(0.55, 0, 0, 35)
+	fitText(self.scoreValue, 23)
 	self.movesValue = label(stats, "MovesValue", "30", 26, COLORS.yellow)
 	self.movesValue.Position = UDim2.new(0.58, 0, 0, 22)
 	self.movesValue.Size = UDim2.new(0.42, 0, 0, 38)
@@ -232,21 +186,20 @@ function HudView.new(parent, callbacks)
 	objectiveLimit.MaxSize = Vector2.new(520, 74)
 	objectiveLimit.MinSize = Vector2.new(280, 68)
 	objectiveLimit.Parent = objective
-	local goalBadge = label(objective, "GoalBadge", "★", 24, COLORS.yellow)
-	goalBadge.Position = UDim2.new(0, 12, 0, 8)
-	goalBadge.Size = UDim2.fromOffset(38, 40)
-	self.objectiveTitle = label(objective, "ObjectiveTitle", "LEVEL OBJECTIVE", 10, COLORS.muted)
-	self.objectiveTitle.TextXAlignment = Enum.TextXAlignment.Left
-	self.objectiveTitle.Position = UDim2.new(0, 54, 0, 7)
-	self.objectiveTitle.Size = UDim2.new(1, -66, 0, 17)
-	self.objectiveText = label(objective, "ObjectiveText", "Collect the candies!", 16, COLORS.cream)
-	self.objectiveText.TextXAlignment = Enum.TextXAlignment.Left
-	self.objectiveText.Position = UDim2.new(0, 54, 0, 24)
-	self.objectiveText.Size = UDim2.new(1, -70, 0, 22)
+	self.objectiveTitle = label(objective, "ObjectiveTitle", "", 12, COLORS.muted)
+	self.objectiveTitle.Position = UDim2.fromOffset(8, 3)
+	self.objectiveTitle.Size = UDim2.new(1, -16, 0, 16)
+	fitText(self.objectiveTitle, 12)
+	self.goals = {}
+	for index = 1, 4 do
+		local row = label(objective, "Goal" .. index, "", 15, COLORS.cream)
+		fitText(row, 15)
+		self.goals[index] = row
+	end
 	local progressTrack = Instance.new("Frame")
 	progressTrack.Name = "ObjectiveProgressTrack"
-	progressTrack.Position = UDim2.new(0, 54, 1, -15)
-	progressTrack.Size = UDim2.new(1, -70, 0, 6)
+	progressTrack.Position = UDim2.new(0, 12, 1, -11)
+	progressTrack.Size = UDim2.new(1, -24, 0, 5)
 	progressTrack.BackgroundColor3 = COLORS.inkLight
 	progressTrack.Parent = objective
 	corner(progressTrack, 4)
@@ -271,52 +224,23 @@ function HudView.new(parent, callbacks)
 	dockLimit.MinSize = Vector2.new(280, 64)
 	dockLimit.Parent = boosterDock
 	self.boosterButtons = {}
-	local boosters = {
-		{ id = "tongs", icon = BOOSTER_INFO.tongs.icon, shortName = BOOSTER_INFO.tongs.shortName, name = "Star Tongs" },
-		{
-			id = "slingshot",
-			icon = BOOSTER_INFO.slingshot.icon,
-			shortName = BOOSTER_INFO.slingshot.shortName,
-			name = "Slingshot",
-		},
-		{
-			id = "whisk",
-			icon = BOOSTER_INFO.whisk.icon,
-			shortName = BOOSTER_INFO.whisk.shortName,
-			name = "Cosmic Whisk",
-		},
-		{
-			id = "extra_batch",
-			icon = BOOSTER_INFO.extra_batch.icon,
-			shortName = BOOSTER_INFO.extra_batch.shortName,
-			name = "Extra Batch",
-		},
-	}
-	for index, info in ipairs(boosters) do
-		local b = button(boosterDock, "Booster_" .. info.id, info.icon, COLORS.inkLight, COLORS.cream)
+	for index, info in ipairs(LevelData.Boosters) do
+		local id = info.key
+		local b = button(boosterDock, "Booster_" .. id, "", COLORS.inkLight, COLORS.cream)
 		b.Position = UDim2.new((index - 1) * 0.245, 7, 0, 9)
 		b.Size = UDim2.new(0.235, -7, 0, 48)
 		b.TextSize = 11
-		b:SetAttribute("BoosterId", info.id)
+		b.TextWrapped = true
+		b:SetAttribute("BoosterId", id)
 		b:SetAttribute("BoosterName", info.name)
-		b:SetAttribute("UnlockLevel", BOOSTER_INFO[info.id].unlockLevel)
-		b:SetAttribute("Description", BOOSTER_INFO[info.id].description)
+		b:SetAttribute("UnlockLevel", info.unlockLevel)
+		b:SetAttribute("Description", info.description)
 		b.Activated:Connect(function()
-			local available = self.state.boosters
-			local count = type(available) == "table" and available[info.id]
-			local currentLevel = tonumber(self.state.levelIndex or self.state.level) or 1
-			if currentLevel < BOOSTER_INFO[info.id].unlockLevel then
-				return
-			end
-			if count == false or tonumber(count) == nil or tonumber(count) <= 0 then
-				return
-			end
-			local callback = self.callbacks.onBooster or self.callbacks.useBooster
-			if callback then
-				callback(info.id)
+			if b.Active and self.callbacks.onBooster then
+				self.callbacks.onBooster(id)
 			end
 		end)
-		self.boosterButtons[info.id] = b
+		self.boosterButtons[id] = b
 	end
 
 	self.pauseOverlay = Instance.new("Frame")
@@ -324,6 +248,7 @@ function HudView.new(parent, callbacks)
 	self.pauseOverlay.Size = UDim2.fromScale(1, 1)
 	self.pauseOverlay.BackgroundColor3 = Color3.fromRGB(18, 11, 29)
 	self.pauseOverlay.BackgroundTransparency = 0.28
+	self.pauseOverlay.Active = true
 	self.pauseOverlay.Visible = false
 	self.pauseOverlay.ZIndex = 10
 	self.pauseOverlay.Parent = root
@@ -353,26 +278,14 @@ function HudView.new(parent, callbacks)
 		self:_setPaused(false)
 	end)
 	local restartButton = button(panel, "RestartButton", "Restart level", COLORS.pink)
-	restartButton.Position = UDim2.new(0.12, 0, 0, 142)
-	restartButton.Size = UDim2.new(0.76, 0, 0, 42)
+	restartButton.Position = UDim2.new(0.12, 0, 0, 151)
+	restartButton.Size = UDim2.new(0.76, 0, 0, 48)
 	restartButton.ZIndex = 12
 	restartButton.Activated:Connect(function()
-		self:_setPaused(false)
-		if self.callbacks.onRestart then
+		if self.pauseOverlay.Visible and self.callbacks.onRestart then
 			self.callbacks.onRestart()
 		end
 	end)
-	local quitButton = button(panel, "QuitButton", "Back to map", COLORS.inkLight, COLORS.cream)
-	quitButton.Position = UDim2.new(0.12, 0, 0, 193)
-	quitButton.Size = UDim2.new(0.76, 0, 0, 38)
-	quitButton.ZIndex = 12
-	quitButton.Activated:Connect(function()
-		self:_setPaused(false)
-		if self.callbacks.onQuit then
-			self.callbacks.onQuit()
-		end
-	end)
-
 	self.endPanel = Instance.new("Frame")
 	self.endPanel.Name = "LevelResult"
 	self.endPanel.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -385,10 +298,11 @@ function HudView.new(parent, callbacks)
 	corner(self.endPanel, 22)
 	stroke(self.endPanel, COLORS.yellow, 2, 0.08)
 	local endLimit = Instance.new("UISizeConstraint")
-	endLimit.MaxSize = Vector2.new(370, 174)
+	endLimit.MaxSize = Vector2.new(370, 216)
 	endLimit.MinSize = Vector2.new(280, 174)
 	endLimit.Parent = self.endPanel
 	self.endTitle = label(self.endPanel, "ResultTitle", "SWEET!", 26, COLORS.yellow)
+	fitText(self.endTitle, 26)
 	self.endTitle.Position = UDim2.new(0, 8, 0, 21)
 	self.endTitle.Size = UDim2.new(1, -16, 0, 40)
 	self.endTitle.ZIndex = 21
@@ -401,16 +315,23 @@ function HudView.new(parent, callbacks)
 	self.endButton.Size = UDim2.new(0.76, 0, 0, 48)
 	self.endButton.ZIndex = 21
 	self.endButton.Activated:Connect(function()
-		if self.endPanel:GetAttribute("Won") and not self.endPanel:GetAttribute("FinalLevel") then
-			if self.callbacks.onNextLevel then
-				self.callbacks.onNextLevel()
-			end
-		else
-			if self.callbacks.onRestart then
-				self.callbacks.onRestart()
-			end
+		if not self.endPanel.Visible then
+			return
 		end
-		self.endPanel.Visible = false
+		if self.advance then
+			self.callbacks.onNextLevel()
+		elseif self.callbacks.onRestart then
+			self.callbacks.onRestart()
+		end
+	end)
+	self.rescue = button(self.endPanel, "ExtraBatch", "Extra Batch  +5 moves", COLORS.blue, COLORS.ink)
+	self.rescue.Position = UDim2.new(0.12, 0, 0, 92)
+	self.rescue.Size = UDim2.new(0.76, 0, 0, 42)
+	self.rescue.ZIndex = 21
+	self.rescue.Activated:Connect(function()
+		if self.endPanel.Visible and self.rescue.Visible then
+			self.callbacks.onBooster("extra_batch")
+		end
 	end)
 
 	local footer = label(root, "FooterHint", "Match 3 or more candies!", 12, COLORS.muted)
@@ -424,90 +345,87 @@ end
 function HudView:_setPaused(paused, notify)
 	self.pauseOverlay.Visible = paused
 	self.pauseButton.Text = paused and "×" or "Ⅱ"
-	local callback = paused and self.callbacks.onPause or self.callbacks.onResume
+	local callback = if paused then self.callbacks.onPause else self.callbacks.onResume
 	if notify ~= false and callback then
 		callback(paused)
 	end
 end
 
 function HudView:_togglePause()
-	self:_setPaused(not self.pauseOverlay.Visible, true)
+	if self.pauseButton.Active then
+		self:_setPaused(true)
+	end
 end
 
 function HudView:update(state)
-	state = state or {}
-	self.state = state
-	local level = state.level or state.levelNumber or 1
-	if type(level) == "table" then
-		self.levelNumber.Text = tostring(level.id or level.number or 1)
-		self.levelLabel.Text = string.upper(level.name or "LEVEL")
-	else
-		self.levelNumber.Text = tostring(level)
-		self.levelLabel.Text = string.upper(state.levelName or "LEVEL")
-	end
-	self.scoreValue.Text = formatNumber(state.score or 0)
-	self.movesValue.Text = tostring(state.moves or state.movesRemaining or 0)
-	local moves = tonumber(state.moves or state.movesRemaining) or 0
-	self.movesValue.TextColor3 = moves <= 5 and COLORS.pink or COLORS.yellow
+	local playing = state.status == "playing"
+	local won = state.status == "won"
+	local paused = playing and state.paused
+	self:_setPaused(paused, false)
+	self.pauseButton.Active = playing and not paused
+	self.pauseButton.Selectable = self.pauseButton.Active
+	self.pauseButton.Visible = playing
+	self.levelNumber.Text = tostring(state.levelIndex)
+	self.scoreValue.Text = tostring(state.score)
+	self.movesValue.Text = tostring(state.moves)
+	self.movesValue.TextColor3 = if state.moves <= 5 then COLORS.pink else COLORS.yellow
 
-	local objectives = objectiveRows(state)
-	if #objectives == 0 then
-		self.objectiveText.Text = "Complete the level objective!"
-		self.progressFill.Size = UDim2.fromScale(0, 1)
-	elseif #objectives == 1 then
-		self.objectiveText.Text = objectiveText(objectives[1])
-		self.progressFill.Size = UDim2.fromScale(objectiveProgress(objectives[1]), 1)
-	else
-		local parts = {}
-		local progress = 0
-		for _, item in ipairs(objectives) do
-			table.insert(parts, objectiveText(item))
-			progress += objectiveProgress(item)
+	self.objectiveTitle.Text = string.upper(state.levelName or "Level goals")
+	local count = #state.objectives
+	local columns = if count > 1 then 2 else 1
+	local height = if count > 2 then 21 else 42
+	local progress = 0
+	for index, row in ipairs(self.goals) do
+		local goal = state.objectives[index]
+		row.Visible = goal ~= nil
+		if goal then
+			row.Position =
+				UDim2.new(((index - 1) % columns) / columns, 6, 0, 19 + math.floor((index - 1) / columns) * height)
+			row.Size = UDim2.new(1 / columns, -12, 0, height)
+			row.Text = objectiveText(goal)
+			row.TextColor3 = if goal.complete then COLORS.green else COLORS.cream
+			progress += math.clamp(goal.progress / goal.target, 0, 1)
 		end
-		self.objectiveText.Text = table.concat(parts, "  •  ")
-		self.progressFill.Size = UDim2.fromScale(math.clamp(progress / #objectives, 0, 1), 1)
+	end
+	self.progressFill.Size = UDim2.fromScale(progress / math.max(count, 1), 1)
+
+	local rescue = false
+	for _, info in ipairs(LevelData.Boosters) do
+		local id = info.key
+		local b = self.boosterButtons[id]
+		local stock = state.boosters[id] or 0
+		local locked = state.levelIndex < info.unlockLevel
+		local available = not locked and stock > 0 and self.callbacks.onBooster ~= nil
+		if id == "extra_batch" then
+			rescue = available and state.status == "lost" and state.reason == "outOfMoves"
+		end
+		b.Text = info.name .. "\n" .. (if locked then "Lv. " .. info.unlockLevel else ICONS[id] .. "  ×" .. stock)
+		b.Active = playing and not paused and available
+		b.Selectable = b.Active
+		b.TextColor3 = if b.Active then COLORS.cream else COLORS.muted
+		b.BackgroundTransparency = if b.Active then 0 else 0.48
 	end
 
-	for id, boosterButton in pairs(self.boosterButtons) do
-		local count = type(state.boosters) == "table" and state.boosters[id]
-		local info = BOOSTER_INFO[id]
-		local currentLevel = tonumber(state.levelIndex or state.level) or 1
-		local locked = currentLevel < info.unlockLevel
-		local unavailable = locked or count == false or tonumber(count) == nil or tonumber(count) <= 0
-		local countText = if locked then "LOCK" else tostring(math.max(0, tonumber(count) or 0))
-		boosterButton.Text = (if locked then "🔒" else info.icon) .. "\n" .. info.shortName .. " " .. countText
-		boosterButton.TextColor3 = if unavailable then COLORS.muted else COLORS.cream
-		boosterButton.BackgroundTransparency = if unavailable then 0.48 else 0
-		boosterButton.Active = not unavailable
-		boosterButton.Selectable = not unavailable
+	self.endPanel.Visible = not playing
+	self.rescue.Visible = rescue
+	self.advance = won and state.levelIndex < state.levelCount and self.callbacks.onNextLevel ~= nil
+	if playing then
+		self.footer.Text = "Swap neighbours to match 3 or more"
+		return
 	end
-	if state.paused ~= nil and state.paused ~= self.pauseOverlay.Visible then
-		self:_setPaused(state.paused, false)
-	end
-	if state.status == "won" or state.won then
-		self.footer.Text = "Sweet! Level complete!"
-		self.endTitle.Text = "SWEET!"
-		local stars = tonumber(state.stars) or 0
-		local starText = if stars > 0 then string.rep("★", stars) else "★"
-		local levelIndex = tonumber(state.levelIndex or state.level) or 1
-		local levelCount = tonumber(state.levelCount)
-		local finalLevel = levelCount ~= nil and levelIndex >= levelCount
-		self.endDetail.Text = starText .. "  " .. formatNumber(state.score or 0) .. " points"
-		self.endButton.Text = if finalLevel then "Play again" else "Next level"
-		self.endPanel:SetAttribute("Won", true)
-		self.endPanel:SetAttribute("FinalLevel", finalLevel)
-		self.endPanel.Visible = true
-	elseif state.status == "lost" or state.gameOver then
-		self.footer.Text = "Out of moves! Try again."
-		self.endTitle.Text = "OH NO!"
-		self.endDetail.Text = "Out of moves. Give it another go!"
-		self.endButton.Text = "Try again"
-		self.endPanel:SetAttribute("Won", false)
-		self.endPanel:SetAttribute("FinalLevel", false)
-		self.endPanel.Visible = true
+	self.endPanel.Size = UDim2.new(0.84, 0, 0, if rescue then 216 else 174)
+	self.endButton.Position = UDim2.new(0.12, 0, 0, if rescue then 148 else 102)
+	if won then
+		local final = state.levelIndex >= state.levelCount
+		self.endTitle.Text = if final then "ALL LEVELS CLEAR!" else "LEVEL CLEAR!"
+		self.endDetail.Text = string.rep("★", state.stars) .. "   " .. state.score .. " points"
+		self.endButton.Text = if self.advance then "Next level" else "Replay level"
+		self.footer.Text = if final then "Starbake complete!" else "Level complete!"
 	else
-		self.footer.Text = "Match 3 or more candies!"
-		self.endPanel.Visible = false
+		self.endTitle.Text = if state.reason == "noMoves" then "NO VALID SWAPS" else "OUT OF MOVES"
+		self.endDetail.Text = "Level " .. state.levelIndex .. "   •   " .. state.score .. " points"
+		self.endButton.Text = "Try again"
+		self.footer.Text = if rescue then "Use Extra Batch to keep playing" else "Restart to try again"
 	end
 end
 

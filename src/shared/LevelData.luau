@@ -141,7 +141,7 @@ LevelData.Specials = {
 	eclipse = {
 		key = "eclipse",
 		name = "Eclipse",
-		createdBy = "line5",
+		createdBy = "line5", -- five or more, takes precedence over intersections
 		effect = "clear_kind",
 	},
 } :: { [string]: Special }
@@ -560,10 +560,75 @@ local function deepFreeze(value: any)
 	table.freeze(value)
 end
 
+local function positiveInteger(n: number): boolean
+	return n > 0 and n % 1 == 0
+end
+
+local function validateCatalog()
+	assert(#specs == #LevelData.Chapters * LevelData.LevelsPerChapter, "incomplete campaign")
+	local keys: { [string]: boolean } = {}
+	local shapes: { [string]: boolean } = {}
+	for id, candy in LevelData.CandyTypes do
+		assert(candy.id == id and candy.name ~= "" and candy.key ~= "" and not keys[candy.key], `invalid candy {id}`)
+		assert(candy.shape ~= "" and not shapes[candy.shape], `invalid or duplicate shape for {candy.key}`)
+		keys[candy.key], shapes[candy.shape] = true, true
+		for _, rgb in { candy.color, candy.accent } do
+			assert(#rgb == 3, `expected RGB for {candy.key}`)
+			for _, channel in rgb do
+				assert(channel % 1 == 0 and channel >= 0 and channel <= 255, `invalid RGB for {candy.key}`)
+			end
+		end
+	end
+
+	assert(LevelData.Specials.pulse.radius == 2, "Pulse requires a two-step diamond")
+	local comboCount = 0
+	for key, special in LevelData.Specials do
+		assert(key == special.key and special.createdBy ~= "" and special.effect ~= "", `invalid special {key}`)
+		for other in LevelData.Specials do
+			if key <= other then
+				local pair = key .. "+" .. other
+				assert(LevelData.SpecialCombos[pair], `missing combo {pair}`)
+				comboCount += 1
+			end
+		end
+	end
+	for _ in LevelData.SpecialCombos do
+		comboCount -= 1
+	end
+	assert(comboCount == 0, "unexpected special combo")
+
+	local targets: { [string]: string } = { tongs = "cell", slingshot = "pair", whisk = "board", extra_batch = "none" }
+	for _, booster in LevelData.Boosters do
+		local key = booster.key
+		assert(targets[key] == booster.target, `unknown, duplicate or mistargeted booster {key}`)
+		targets[key] = nil
+		assert(positiveInteger(booster.unlockLevel) and booster.unlockLevel <= #specs, `invalid unlock for {key}`)
+		assert(positiveInteger(booster.startingCount), `invalid inventory for {key}`)
+		if key == "extra_batch" then
+			assert(booster.amount == 5, "Extra Batch must match the simulation")
+		end
+	end
+	assert(next(targets) == nil, "missing booster")
+end
+
+validateCatalog()
+
 -- Dust and delivery targets are counted from the layout so they cannot drift.
 local function buildLevel(id: number, spec: LevelSpec): Level
+	assert(positiveInteger(spec.moves), `level {id}: invalid moves`)
+	assert(
+		positiveInteger(spec.candyCount) and spec.candyCount >= 3 and spec.candyCount <= #LevelData.CandyTypes,
+		`level {id}: invalid candy count`
+	)
+	assert(#spec.stars == 3, `level {id}: expected three star thresholds`)
+	local previous = 0
+	for _, threshold in ipairs(spec.stars) do
+		assert(positiveInteger(threshold) and threshold > previous, `level {id}: invalid star thresholds`)
+		previous = threshold
+	end
 	assert(#spec.layout == LevelData.Height, `level {id}: wrong row count`)
 	local dust, parcels = 0, 0
+	local pendingParcel: { [number]: number } = {}
 	for row, line in spec.layout do
 		assert(#line == LevelData.Width, `level {id} row {row}: wrong width`)
 		for column = 1, #line do
@@ -571,16 +636,35 @@ local function buildLevel(id: number, spec: LevelSpec): Level
 			local cell = LevelData.Legend[symbol]
 			assert(cell, `level {id} row {row}: unknown symbol "{symbol}"`)
 			dust += cell.dust
-			parcels += if cell.parcel then 1 else 0
+			if cell.playable then
+				if cell.parcel then
+					parcels += 1
+					pendingParcel[column] = row
+				else
+					pendingParcel[column] = nil
+				end
+			end
 		end
+	end
+
+	for column, row in pendingParcel do
+		error(`level {id}: parcel starts at exit ({row}, {column})`)
 	end
 
 	local objectives: { Objective } = {}
 	if spec.score then
+		assert(positiveInteger(spec.score), `level {id}: invalid score target`)
 		table.insert(objectives, { type = "score", target = spec.score } :: Objective)
 	end
 	local collect: { { number } } = spec.collect or {}
+	local seen: { [number]: boolean } = {}
 	for _, entry in collect do
+		assert(
+			#entry == 2 and positiveInteger(entry[1]) and positiveInteger(entry[2]),
+			`level {id}: invalid collection target`
+		)
+		assert(not seen[entry[1]], `level {id}: duplicate collection target`)
+		seen[entry[1]] = true
 		assert(entry[1] <= spec.candyCount, `level {id}: collects a piece that never spawns`)
 		table.insert(objectives, { type = "collect", candy = entry[1], target = entry[2] } :: Objective)
 	end

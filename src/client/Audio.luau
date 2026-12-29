@@ -156,6 +156,9 @@ local ALIASES = {
 }
 
 local CREATED_CUES = {
+	beam = "createStriped",
+	pulse = "createWrapped",
+	eclipse = "createColorBomb",
 	stripedRow = "createStriped",
 	stripedColumn = "createStriped",
 	wrapped = "createWrapped",
@@ -245,7 +248,12 @@ function Audio.new(config)
 	local options = if type(config) == "table" and type(config.Audio) == "table" then config.Audio else {}
 	local self = setmetatable({}, Audio)
 	self.musicId = normalizeSoundId(options.MusicId)
-	self.cueIds = if type(options.Cues) == "table" then options.Cues else {}
+	self.cueIds = {}
+	for key, id in pairs(if type(options.Cues) == "table" then options.Cues else {}) do
+		if type(key) == "string" then
+			self.cueIds[normalize(key)] = normalizeSoundId(id)
+		end
+	end
 	self.musicVolume = math.clamp(tonumber(options.MusicVolume) or 0.5, 0, 1)
 	self.effectsVolume = math.clamp(tonumber(options.EffectsVolume) or 1, 0, 1)
 	self.musicEnabled = true
@@ -317,7 +325,7 @@ end
 
 function Audio:_start()
 	self.folder = Instance.new("Folder")
-	self.folder.Name = "CandyCrushAudio"
+	self.folder.Name = "StarbakeAudio"
 	self.folder.Parent = SoundService
 	self.musicGroup = self:_group("Music")
 	self.effectsGroup = self:_group("Effects")
@@ -381,21 +389,21 @@ local STEPS = {
 	end,
 	clear = function(self, step)
 		local cascade = step.cascade or 1
-		local played = self:_playCue("match", cascade)
+		local played = hasItems(step.removed) and self:_playCue("match", cascade)
 		for _, item in step.activated or {} do
-			self:play(item.special)
+			played = self:play(item.special, step) or played
 		end
 		for _, item in step.created or {} do
 			local special = item.candy and item.candy.special
 			if CREATED_CUES[special] then
-				self:_playCue(CREATED_CUES[special], 1)
+				played = self:_playCue(CREATED_CUES[special], cascade) or played
 			end
 		end
 		if hasItems(step.blockers) then
-			self:_playCue("blocker", 1)
+			played = self:_playCue("blocker", 1) or played
 		end
 		if hasItems(step.jelly) then
-			self:_playCue("jelly", 1)
+			played = self:_playCue("jelly", 1) or played
 		end
 		if PRAISE[cascade] then
 			self:_playCue(PRAISE[cascade], 1)
@@ -405,8 +413,8 @@ local STEPS = {
 	fall = function(self, step)
 		return self:_playCue(if hasItems(step.collected) then "ingredient" else "land", 1)
 	end,
-	boost = function(self)
-		return self:_playCue("booster", 1)
+	boost = function(self, step)
+		return self:play(step.name or "booster")
 	end,
 	sugarCrush = function(self)
 		return self:_playCue("sugarCrush", 1)
@@ -423,8 +431,17 @@ function Audio:play(event: any, params: { cascade: number? }?): boolean
 		return false
 	end
 	if type(event) == "table" then
-		-- Simulation methods return a result record; sound its ordered steps and
-		-- then the terminal status. Keep accepting a single step for replayers.
+		-- Prefer the same ordered events consumed by the composition root.
+		if #event > 0 then
+			local played = false
+			for _, cue in ipairs(event) do
+				played = self:play(cue) or played
+			end
+			return played
+		end
+		if event.accepted == false then
+			return false
+		end
 		if type(event.steps) == "table" then
 			local played = false
 			for _, step in ipairs(event.steps) do
@@ -452,49 +469,60 @@ function Audio:play(event: any, params: { cascade: number? }?): boolean
 	if type(event) == "table" and STEPS[name] then
 		return STEPS[name](self, event)
 	end
-	local cue = ALIASES[normalize(name)]
+	local key = normalize(name)
+	local cue = ALIASES[key]
 	if cue == nil then
 		return false
 	end
 	local cascade = if params and type(params.cascade) == "number" then params.cascade else 1
-	return self:_playCue(cue, cascade)
+	if key == "extrabatch" and not self.musicPlaying then
+		self:playMusic()
+	end
+	return self:_playCue(cue, cascade, key)
 end
 
-function Audio:_playCue(name: string, cascade: number): boolean
+function Audio:_playCue(name: string, cascade: number, key: string?): boolean
 	if self.folder == nil then
 		return false
 	end
 	local notes = CUES[name]
-	local customId = normalizeSoundId(self.cueIds[name] or self.cueIds[normalize(name)])
+	local customId = self.cueIds[key or normalize(name)] or self.cueIds[normalize(name)]
 
 	if MUSIC_ENDING_CUES[name] then
 		self:stopMusic()
-	elseif name == "swap" then
+	elseif name == "swap" and not self.musicPlaying then
 		self:playMusic()
 	elseif name == "pause" or name == "resume" then
 		self:setPaused(name == "pause")
 	end
 	local now = os.clock()
-	local last = self.lastPlayed[name]
+	-- Simulation emits every cascade synchronously. Space successive clears
+	-- apart and deduplicate only within the same cascade.
+	local depth = math.clamp(math.floor(cascade), 1, #SCALE)
+	local stamp = name .. tostring(depth)
+	local last = self.lastPlayed[stamp]
 	if not self.effectsEnabled or (last and now - last < MIN_CUE_GAP) then
 		return false
 	end
-	self.lastPlayed[name] = now
+	self.lastPlayed[stamp] = now
+	local delay = (depth - 1) * 0.16
 
-	local shift = SCALE[math.clamp(math.floor(cascade), 1, #SCALE)]
+	local shift = SCALE[depth]
 	if customId then
-		strike(self:_pool(customId, self.effectsGroup, EFFECT_VOICES), shift, 1)
-		return true
+		notes = { { 0, 0, 1, customId } }
 	end
 	if notes == nil then
 		return false
 	end
 	for _, note in notes do
 		local pool = self:_pool(note[4] or BELL, self.effectsGroup, EFFECT_VOICES)
-		if note[1] == 0 then
+		if note[1] + delay == 0 then
 			strike(pool, note[2] + shift, note[3])
 		else
-			table.insert(self.queue, { at = now + note[1], pool = pool, semitones = note[2] + shift, volume = note[3] })
+			table.insert(
+				self.queue,
+				{ at = now + delay + note[1], pool = pool, semitones = note[2] + shift, volume = note[3] }
+			)
 		end
 	end
 	return true
@@ -505,6 +533,8 @@ function Audio:playMusic()
 	if self.folder == nil or self.musicPlaying then
 		return
 	end
+	table.clear(self.queue)
+	table.clear(self.lastPlayed)
 	self.musicPlaying = true
 	self.step = 0
 	self.nextStepAt = os.clock()
@@ -521,6 +551,9 @@ function Audio:stopMusic()
 end
 
 function Audio:setPaused(paused: boolean)
+	if paused ~= self.paused then
+		table.clear(self.queue)
+	end
 	self.paused = paused
 	self:_refreshVolumes()
 end
@@ -546,6 +579,9 @@ function Audio:destroy()
 	self.connection:Disconnect()
 	self.folder:Destroy()
 	self.folder = nil
+	self.connection = nil
+	self.musicGroup = nil
+	self.effectsGroup = nil
 	self.track = nil
 	table.clear(self.pools)
 	table.clear(self.queue)
